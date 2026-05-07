@@ -1,0 +1,76 @@
+services:
+  # PostgreSQL 데이터베이스
+  postgres:
+    image: postgres:15-alpine
+    container_name: khuda-postgres
+    env_file:
+      - .env.local
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: ${POSTGRES_DB:-khuda_db}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - khuda-network
+
+  # Backend API 서버
+  backend:
+    build:
+      context: ./backend
+      dockerfile: ${DOCKERFILE:-Dockerfile}
+    container_name: khuda-backend
+    env_file:
+      - .env.local
+    environment:
+      # 로컬 개발용: Docker Compose의 postgres 컨테이너 사용
+      DATABASE_URL: postgresql://postgres:postgres@postgres:5432/khuda_db
+      # UTF-8 인코딩 설정
+      LANG: C.UTF-8
+      LC_ALL: C.UTF-8
+      PYTHONIOENCODING: utf-8
+      PYTHONUNBUFFERED: 1
+      # API 키 및 LLM 설정 (env_file에서 로드)
+      LLM_PROVIDER: ${LLM_PROVIDER:-openai}
+      LLM_MODEL: ${LLM_MODEL:-gpt-4o-mini}
+      ENVIRONMENT: ${ENVIRONMENT:-production}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      FAISS_INDEX_PATH: ${FAISS_INDEX_PATH:-/app/data/faiss_index.bin}
+      FAISS_METADATA_PATH: ${FAISS_METADATA_PATH:-/app/data/faiss_metadata.pkl}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2}
+    ports:
+      - "${BACKEND_PORT:-8000}:8000"
+    volumes:
+      - ./backend:/app
+      - faiss_data:/app/data
+      - ./data/models:/app/data/models
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    networks:
+      - khuda-network
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+    driver: local
+  faiss_data:
+    driver: local
+
+networks:
+  khuda-network:
+    driver: bridge
+

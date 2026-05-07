@@ -1,0 +1,92 @@
+@startuml 02_질문_생성
+!theme plain
+skinparam sequenceArrowThickness 2
+skinparam roundcorner 20
+skinparam maxmessagesize 80
+
+title 자소서 검증 시스템 - 2. 질문 생성
+
+actor "지원자\n(User)" as User
+participant "Frontend\n(Next.js)" as FE
+participant "Backend API\n(FastAPI)" as BE
+participant "API Router\n(questions.py)" as Router
+participant "QuestionGeneratorService\n(question_generator.py)" as QGen
+database "PostgreSQL\n(DB)" as DB
+
+== 질문 생성 요청 ==
+
+User -> FE: 질문 생성 요청
+FE -> BE: **POST /applications/{application_id}/questions**
+activate BE
+BE -> Router: generate_questions(\n  application_id: str,\n  db: Session\n)
+activate Router
+
+Router -> Router: application = get_application_or_404(\n  application_id, db\n)\n→ application: Application
+Router -> DB: claims = db.query(Claim)\n.filter(Claim.application_id == application_id)\n.all()\n→ claims: List[Claim]
+
+alt claims가 비어있는 경우
+    Router -> Router: error_response = ErrorResponse.create(\n  "CLAIM_NOT_READY",\n  "Claim 파싱이 완료되지 않았습니다."\n)
+    Router -> Router: raise HTTPException(\n  status_code=400,\n  detail=error_response.dict()\n)
+    Router -> FE: 400 CLAIM_NOT_READY
+else claims 존재
+    Router -> QGen: QuestionGeneratorService(db)\n→ question_generator: QuestionGeneratorService
+    activate QGen
+    QGen -> QGen: self.db = db\nself.prompt_manager = PromptManager()\nself.provider = settings.LLM_PROVIDER.lower()\nself.model = settings.LLM_MODEL\nself.system_prompt = self.prompt_manager.get_system_prompt()
+    QGen -> QGen: LLM 클라이언트 초기화\n(OpenAI 또는 Gemini)
+    
+    Router -> QGen: await question_generator\n.generate_questions_for_claims(\n  application_id: str,\n  claims: List[Claim]\n)
+    
+    QGen -> QGen: sorted_claims = sorted(\n  claims, key=lambda x: x.confidence,\n  reverse=True\n)[:2]\n→ top_n_claims: List[Claim]\n(TOP_N_CLAIMS = 2)
+    QGen -> QGen: question_set_count = 0
+    
+    loop 각 claim에 대해 (상위 2개)
+        QGen -> QGen: question_set_id = generate_uuid()\n→ question_set_id: str
+        QGen -> QGen: question_set = QuestionSet(\n  id=question_set_id,\n  claim_id=claim.id,\n  generator=self.provider,\n  prompt_version="v2.0"\n)\n(PROMPT_VERSION = "v2.0")
+        QGen -> DB: db.add(question_set)
+        
+        QGen -> QGen: result = await self._generate_questions_with_llm(claim)
+        activate QGen
+        QGen -> QGen: claim_data = {\n  "claim_id": claim.id,\n  "claim_type": claim.claim_type.value,\n  "sub_type": claim.sub_type.value,\n  "raw_text": claim.raw_text\n}
+        QGen -> QGen: full_prompt = self.prompt_manager.build_prompt(claim_data)
+        
+        alt provider == "openai"
+            QGen -> QGen: response = await self.openai_client\n.chat.completions.create(\n  model=self.model,\n  messages=[\n    {"role": "system", "content": self.system_prompt},\n    {"role": "user", "content": prompt}\n  ],\n  response_format={"type": "json_object"},\n  temperature=0.7\n)
+            QGen -> QGen: result_text = response.choices[0].message.content\nresult = json.loads(result_text)\nvalidated_result = QuestionOutput(**result)\nresult = validated_result.model_dump()
+        else provider == "gemini"
+            QGen -> QGen: response = await loop.run_in_executor(\n  None,\n  lambda: self.gemini_model.generate_content(\n    combined_prompt,\n    generation_config\n  )\n)
+            QGen -> QGen: result = json.loads(response.text)
+        end
+        deactivate QGen
+        
+        alt result가 없거나 followup_questions가 비어있는 경우
+            QGen -> QGen: logger.warning(f"Claim {claim.id}에 대한 질문 생성 실패")\ncontinue (다음 claim으로)
+        else result 존재
+            loop result["followup_questions"] 리스트 순회
+                alt q_data["validation"] == True and q_data["question"] 존재
+                    QGen -> QGen: question_id = generate_uuid()\n→ question_id: str
+                    QGen -> QGen: question = Question(\n  id=question_id,\n  question_set_id=question_set_id,\n  stage=QuestionStage(q_data["stage"]),\n  question_text=q_data["question"]\n)
+                    QGen -> DB: db.add(question)
+                    QGen -> QGen: logger.info(f"Generated {q_data['stage']} question for claim {claim.id}")
+                else validation == False
+                    QGen -> QGen: logger.info(f"Skipped {q_data['stage']} question (validation=False)")
+                end
+            end
+            QGen -> QGen: question_set_count += 1
+        end
+    end
+    
+    QGen -> DB: db.commit()
+    QGen -> Router: return question_set_count: int
+    deactivate QGen
+    
+    Router -> DB: application.status = ApplicationStatus.WAITING_FOR_ANSWER
+    Router -> DB: db.commit()
+    Router -> Router: return SuccessResponse(\n  data=QuestionGenerateResponse(\n    application_id=application_id,\n    question_set_count=question_set_count,\n    status="WAITING_FOR_ANSWER"\n  )\n)
+end
+deactivate Router
+BE -> FE: Response: {success: true, data: {...}}
+deactivate BE
+FE -> User: 질문 생성 완료
+
+@enduml
+

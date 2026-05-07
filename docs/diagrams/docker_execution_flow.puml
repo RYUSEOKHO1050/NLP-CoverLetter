@@ -1,0 +1,129 @@
+@startuml 도커_이미지_실행_흐름
+!theme plain
+skinparam sequenceArrowThickness 2
+skinparam roundcorner 20
+skinparam maxmessagesize 60
+
+title 도커 이미지 실행 흐름
+
+actor "개발자\n(Developer)" as Dev
+participant "Docker Compose" as Compose
+participant "Docker Engine" as Docker
+participant "Postgres\nContainer" as Postgres
+participant "Backend\nContainer" as Backend
+database "PostgreSQL\nDatabase" as DB
+participant "Uvicorn\nServer" as Uvicorn
+
+== 1. 초기화 단계 ==
+Dev -> Compose: docker compose up -d
+activate Compose
+Compose -> Compose: docker-compose.yml 파일 읽기
+Compose -> Docker: 네트워크 생성\n(khuda-network)
+activate Docker
+Docker --> Compose: 네트워크 생성 완료
+Compose -> Docker: 볼륨 생성\n(postgres_data, faiss_data)
+Docker --> Compose: 볼륨 생성 완료
+
+== 2. Postgres 서비스 시작 ==
+Compose -> Docker: postgres:15-alpine 이미지 확인
+alt 이미지가 없는 경우
+    Docker -> Docker: 이미지 Pull\n(postgres:15-alpine)
+end
+Docker -> Postgres: 컨테이너 생성 및 시작
+activate Postgres
+Postgres -> Postgres: 환경 변수 로드\n(.env.local)
+Postgres -> Postgres: PostgreSQL 서버 초기화
+Postgres -> DB: 데이터베이스 생성\n(khuda_db)
+Postgres -> Postgres: Healthcheck 시작\n(pg_isready)
+loop Healthcheck (최대 5회)
+    Postgres -> DB: pg_isready -U postgres
+    DB --> Postgres: 응답
+    alt Healthcheck 실패
+        note right: 10초 간격으로 재시도
+    end
+end
+Postgres --> Compose: Healthcheck 통과\n(service_healthy)
+
+== 3. Backend 서비스 빌드 ==
+Compose -> Docker: Backend 이미지 빌드 시작
+Docker -> Docker: Dockerfile 읽기\n(./backend/Dockerfile)
+Docker -> Docker: 베이스 이미지 확인\n(python:3.11-slim)
+alt 베이스 이미지가 없는 경우
+    Docker -> Docker: 이미지 Pull\n(python:3.11-slim)
+end
+
+== 4. Dockerfile 빌드 단계 ==
+note over Docker: **FROM python:3.11-slim**
+Docker -> Docker: WORKDIR /app 설정
+
+note over Docker: **환경 변수 설정**
+Docker -> Docker: ENV LANG=C.UTF-8
+Docker -> Docker: ENV LC_ALL=C.UTF-8
+Docker -> Docker: ENV PYTHONIOENCODING=utf-8
+Docker -> Docker: ENV PYTHONUNBUFFERED=1
+
+note over Docker: **빌드 의존성 설치**
+Docker -> Docker: RUN apt-get update
+Docker -> Docker: RUN apt-get install -y\ngcc g++
+
+note over Docker: **Python 의존성 설치**
+Docker -> Docker: COPY requirements.txt .
+Docker -> Docker: RUN pip install\n--no-cache-dir -r requirements.txt
+
+note over Docker: **애플리케이션 코드 복사**
+Docker -> Docker: COPY . .
+Docker -> Docker: RUN mkdir -p /app/data
+
+note over Docker: **포트 및 헬스체크 설정**
+Docker -> Docker: EXPOSE 8000
+Docker -> Docker: HEALTHCHECK 설정\n(/health 엔드포인트)
+
+Docker --> Compose: 이미지 빌드 완료
+
+== 5. Backend 컨테이너 시작 ==
+Compose -> Docker: Backend 컨테이너 생성
+Docker -> Backend: 컨테이너 시작
+activate Backend
+Backend -> Backend: 환경 변수 로드\n(.env.local)
+Backend -> Backend: DATABASE_URL 설정\n(postgres:5432/khuda_db)
+Backend -> Backend: API 키 설정\n(OPENAI_API_KEY, GEMINI_API_KEY)
+Backend -> Backend: 볼륨 마운트\n(./backend:/app, faiss_data:/app/data)
+
+note over Compose: depends_on 조건 확인
+Compose -> Compose: postgres service_healthy\n대기 중...
+Compose --> Backend: Postgres 준비 완료\n→ Backend 시작 허용
+
+== 6. Uvicorn 서버 실행 ==
+Backend -> Uvicorn: CMD 실행\n["uvicorn", "app.main:app",\n"--host", "0.0.0.0",\n"--port", "8000"]
+activate Uvicorn
+Uvicorn -> Uvicorn: FastAPI 앱 로드\n(app.main:app)
+Uvicorn -> Uvicorn: 데이터베이스 연결 초기화
+Uvicorn -> DB: 데이터베이스 연결 테스트
+DB --> Uvicorn: 연결 성공
+Uvicorn -> Uvicorn: 서버 시작\n(0.0.0.0:8000)
+Uvicorn --> Backend: 서버 실행 완료
+
+== 7. Healthcheck 확인 ==
+Backend -> Backend: Healthcheck 시작\n(40초 start_period)
+loop Healthcheck (최대 3회, 30초 간격)
+    Backend -> Uvicorn: GET /health
+    Uvicorn -> Uvicorn: 헬스 체크 로직 실행
+    Uvicorn --> Backend: {"status": "ok"}
+    alt Healthcheck 실패
+        note right: 30초 간격으로 재시도
+    end
+end
+Backend --> Compose: Healthcheck 통과
+
+== 8. 서비스 준비 완료 ==
+Compose --> Dev: 모든 서비스 실행 완료
+note over Dev: API 사용 가능\nhttp://localhost:8000\nhttp://localhost:8000/docs
+
+== 9. 런타임 (서비스 실행 중) ==
+Dev -> Uvicorn: API 요청\n(GET /applications/...)
+Uvicorn -> DB: 데이터베이스 쿼리
+DB --> Uvicorn: 결과 반환
+Uvicorn --> Dev: API 응답
+
+@enduml
+

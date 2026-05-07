@@ -1,0 +1,81 @@
+@startuml 06_검증_결과_조회
+!theme plain
+skinparam sequenceArrowThickness 2
+skinparam roundcorner 20
+skinparam maxmessagesize 80
+
+title 자소서 검증 시스템 - 6. 검증 결과 조회
+
+actor "지원자\n(User)" as User
+participant "Frontend\n(Next.js)" as FE
+participant "Backend API\n(FastAPI)" as BE
+participant "API Router\n(verification.py)" as Router
+database "PostgreSQL\n(DB)" as DB
+
+== 검증 결과 조회 요청 ==
+
+User -> FE: 결과 조회 요청
+FE -> BE: **GET /applications/{application_id}/result**
+activate BE
+BE -> Router: get_verification_result(\n  application_id: str,\n  db: Session\n)
+activate Router
+
+Router -> Router: get_application_or_404(\n  application_id, db\n)\n→ application: Application
+Router -> DB: results = db.query(VerificationResult)\n.filter(VerificationResult.application_id == application_id)\n.all()\n→ results: List[VerificationResult]
+
+alt results가 비어있는 경우
+    Router -> Router: error_response = ErrorResponse.create(\n  "RESULT_NOT_READY",\n  "검증이 아직 완료되지 않았습니다."\n)
+    Router -> Router: raise HTTPException(\n  status_code=404,\n  detail=error_response.dict()\n)
+    Router -> FE: 404 RESULT_NOT_READY
+else results 존재
+    Router -> Router: claim_ids = list(set(\n  result.claim_id for result in results\n))\n→ claim_ids: List[str]
+    Router -> DB: claims_dict = {\n  claim.id: claim.raw_text\n  for claim in db.query(Claim)\n  .filter(Claim.id.in_(claim_ids))\n  .all()\n}\n→ claims_dict: Dict[str, str]
+    Router -> Router: claim_results_dict = {}\nclaim_stages_dict = {}
+    
+    loop 각 result에 대해
+        Router -> Router: claim_id = result.claim_id
+        
+        alt claim_id가 claim_results_dict에 없는 경우
+            Router -> Router: claim_results_dict[claim_id] = {\n  "claim_id": claim_id,\n  "claim_text": claims_dict.get(claim_id, ""),\n  "verdict": "PASS",\n  "stages": []\n}\nclaim_stages_dict[claim_id] = {}
+        end
+        
+        Router -> Router: stage_result = {\n  "stage": result.stage,\n  "verdict": result.verdict,\n  "reason_code": result.reason_code,\n  "failure_message": _get_failure_message(\n    result.reason_code, result.stage\n  ) if result.verdict == "FAIL" else None\n}\nclaim_stages_dict[claim_id][result.stage] = stage_result
+        
+        alt result.verdict == "FAIL"
+            Router -> Router: claim_results_dict[claim_id]["verdict"] = "FAIL"
+        end
+    end
+    
+    Router -> Router: 각 claim별로 stages 리스트 생성\n(Q1, Q2, Q3 순서, 질문 없는 단계는 SKIPPED로 표시)
+    loop 각 claim_id에 대해
+        Router -> Router: stages_list = []
+        
+        Router -> DB: claim_question_set = db.query(QuestionSet)\n.filter(QuestionSet.claim_id == claim_id)\n.first()\n→ claim_question_set: Optional[QuestionSet]
+        
+        alt claim_question_set 존재
+            Router -> DB: generated_questions = db.query(Question)\n.filter(Question.question_set_id == claim_question_set.id)\n.all()\n→ generated_questions: List[Question]
+            Router -> Router: generated_stages = {\n  q.stage.value for q in generated_questions\n}\n→ generated_stages: Set[str]
+        else claim_question_set 없음
+            Router -> Router: generated_stages = set()\n(질문이 생성되지 않음)
+        end
+        
+        loop Q1, Q2, Q3 순서대로
+            alt stage in claim_stages_dict[claim_id]
+                Router -> Router: stages_list.append(\n  claim_stages_dict[claim_id][stage]\n)
+            else stage not in generated_stages
+                Router -> Router: stages_list.append(\n  StageVerificationResult(\n    stage=stage,\n    verdict="SKIPPED",\n    reason_code=PASS,\n    failure_message="질문이 생성되지 않았습니다."\n  )\n)
+            end
+        end
+        Router -> Router: claim_results_dict[claim_id]["stages"] = stages_list
+    end
+    
+    Router -> Router: claim_results = [\n  ClaimVerificationResult(**data)\n  for data in claim_results_dict.values()\n]
+    Router -> Router: return SuccessResponse(\n  data=VerificationResultResponse(\n    claims=claim_results\n  )\n)
+end
+deactivate Router
+BE -> FE: Response: {success: true, data: {claims: [...]}}
+deactivate BE
+FE -> User: 검증 결과 표시\n(각 Claim별 claim_text, verdict, stages: [{stage, verdict, reason_code, failure_message}])
+
+@enduml
+

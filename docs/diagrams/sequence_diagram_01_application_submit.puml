@@ -1,0 +1,126 @@
+@startuml 01_지원서_제출_및_Claim_파싱
+!theme plain
+skinparam sequenceArrowThickness 2
+skinparam roundcorner 20
+skinparam maxmessagesize 80
+
+title 자소서 검증 시스템 - 1. 지원서 제출 및 Claim 파싱
+
+actor "지원자\n(User)" as User
+participant "Frontend\n(Next.js)" as FE
+participant "Backend API\n(FastAPI)" as BE
+participant "API Router\n(applications.py)" as Router
+participant "ClaimParserService\n(claim_parser.py)" as ClaimParser
+participant "ClaimPipeline\n(claim_pipeline.py)" as Pipeline
+participant "VectorDBService\n(vector_db.py)" as VectorDB
+database "PostgreSQL\n(DB)" as DB
+
+== 지원서 제출 ==
+
+User -> FE: 지원서 텍스트 입력\n(texts: [{source_question: "Q1", raw_text: "..."}, ...])
+FE -> BE: **POST /applications**\nRequest: ApplicationCreate\n{texts: ApplicationTextInput[]}
+activate BE
+BE -> Router: create_application(\n  request: ApplicationCreate,\n  background_tasks: BackgroundTasks,\n  db: Session\n)
+activate Router
+
+Router -> Router: generate_uuid()\n→ application_id: str
+Router -> DB: db.add(Application(\n  id=application_id,\n  status=PARSING\n))
+Router -> DB: db.flush()
+
+loop texts 리스트 순회
+    Router -> Router: generate_uuid()\n→ text_id: str
+    Router -> DB: db.add(ApplicationText(\n  id=text_id,\n  application_id=application_id,\n  source_question=text_input.source_question,\n  raw_text=text_input.raw_text\n))
+end
+Router -> DB: db.commit()
+
+Router -> Router: texts_dict = [\n  {"source_question": text_input.source_question.value,\n   "raw_text": text_input.raw_text}\n  for text_input in request.texts\n]
+Router -> Router: background_tasks.add_task(\n  parse_claims_background,\n  application_id=application_id,\n  texts=texts_dict\n)
+
+Router -> Router: return SuccessResponse(\n  data=ApplicationCreateResponse(\n    application_id=application_id,\n    status="PARSING",\n    claim_count=0\n  )\n)
+deactivate Router
+BE -> FE: Response: {success: true, data: {...}}
+deactivate BE
+FE -> User: 지원서 제출 완료\n(application_id, status: PARSING)
+
+== 백그라운드 Claim 파싱 ==
+
+note over Router,ClaimParser: 백그라운드 태스크 시작
+participant "Background Task\n(parse_claims_background)" as BGTask
+
+BGTask -> BGTask: db = SessionLocal()\n(새로운 DB 세션 생성)
+activate BGTask
+
+BGTask -> BGTask: text_inputs = [\n  ApplicationTextInput(\n    source_question=SourceQuestion(text_dict["source_question"]),\n    raw_text=text_dict["raw_text"]\n  )\n  for text_dict in texts\n]
+
+BGTask -> ClaimParser: ClaimParserService(db)\n→ claim_parser: ClaimParserService
+activate ClaimParser
+ClaimParser -> ClaimParser: self.db = db\nself.vector_db = get_vector_db()\n→ vector_db: VectorDBService
+ClaimParser -> ClaimParser: self.pipeline = ClaimPipeline()\n→ pipeline: ClaimPipeline
+
+BGTask -> ClaimParser: await parse_claims(\n  application_id: str,\n  texts: list[ApplicationTextInput]\n)
+activate ClaimParser
+
+ClaimParser -> ClaimParser: texts_tuples = [\n  (text_input.source_question.value, text_input.raw_text)\n  for text_input in texts\n]
+ClaimParser -> Pipeline: self.pipeline.process_from_texts(\n  texts_tuples: List[Tuple[str, str]]\n)
+activate Pipeline
+
+== Claim 파이프라인 7단계 실행 ==
+
+Pipeline -> Pipeline: QuestionProcessor\n.create_question_blocks_from_texts(texts)\n→ question_blocks: List[QuestionBlock]
+Pipeline -> Pipeline: _build_full_text(texts)\n→ raw_text: str
+Pipeline -> Pipeline: SentenceSplitter\n.split_sentences(question_blocks)\n→ sentence_blocks: List[SentenceBlock]\n(kss 우선, regex fallback)
+Pipeline -> Pipeline: SpanCreator\n.create_spans(sentence_blocks, raw_text)\n→ spans: List[Span]\n(맥락 보조 키워드 확장)
+
+loop 각 span에 대해
+    Pipeline -> Pipeline: _process_span(\n  span: Span,\n  raw_text: str,\n  question_blocks: List[QuestionBlock]\n)
+    activate Pipeline
+    
+    Pipeline -> Pipeline: get_model_scorer()\n→ model_scorer: ModelScorer
+    Pipeline -> Pipeline: get_confidence_calculator()\n→ confidence_calculator: ConfidenceCalculator
+    Pipeline -> Pipeline: model_scorer.calculate_claim_type_scores(\n  span.span_text\n)\n→ claim_type_scores: Dict[ClaimType, float]\n(prototype similarity, Top-K 평균)
+    Pipeline -> Pipeline: model_scorer.calculate_sub_type_scores(\n  span.span_text\n)\n→ sub_type_scores: Dict[ClaimSubType, float]\n(prototype similarity, Top-K 평균)
+    Pipeline -> Pipeline: claim_type = max(\n  claim_type_scores.items(),\n  key=lambda x: x[1]\n)[0]\n→ claim_type: ClaimType
+    Pipeline -> Pipeline: sub_type = max(\n  sub_type_scores.items(),\n  key=lambda x: x[1]\n)[0]\n→ sub_type: ClaimSubType
+    Pipeline -> Pipeline: SourceQuestionEstimator\n.estimate_prob(\n  span.span_text, question_block\n)\n→ source_question_prob: SourceQuestionProb\n{Q1: float, Q2: float, Q3: float}
+    Pipeline -> Pipeline: RuleScorer.calculate_score(\n  span.span_text\n)\n→ rule_score: float\n(구조일관성, 구체성, 검증가능성)
+    
+    Pipeline -> Pipeline: claim_type_max = max(\n  claim_type_scores.values()\n)\nsub_type_max = max(\n  sub_type_scores.values()\n)\nmodel_score = (\n  claim_type_max + sub_type_max\n) / 2.0
+    Pipeline -> Pipeline: confidence = confidence_calculator\n.calculate(\n  rule_score=rule_score,\n  claim_type_scores=claim_type_scores,\n  sub_type_scores=sub_type_scores\n)\n→ confidence: float\n(rule_score 70%, model_score 30%)\n(Gated Logic: rule_score=0 → confidence=0)
+    Pipeline -> Pipeline: source_question = max(\n  [(Q1, prob.Q1), (Q2, prob.Q2), (Q3, prob.Q3)],\n  key=lambda x: x[1]\n)[0]
+    
+    Pipeline -> Pipeline: return {\n  'raw_text': span.span_text,\n  'claim_type': claim_type,\n  'sub_type': sub_type,\n  'start_char': span.start_char,\n  'end_char': span.end_char,\n  'source_question': source_question,\n  'confidence': confidence,\n  'rule_score': rule_score,\n  'model_score': model_score,\n  ...\n}
+    deactivate Pipeline
+end
+
+Pipeline -> Pipeline: claims_sorted = sorted(\n  claims, key=lambda x: x['confidence'],\n  reverse=True\n)[:2]\n→ claim_dicts: List[Dict]
+deactivate Pipeline
+Pipeline -> ClaimParser: return claim_dicts\n(상위 2개 Claim 딕셔너리)
+
+loop 각 claim_dict에 대해
+    ClaimParser -> ClaimParser: generate_uuid()\n→ claim_id: str
+    ClaimParser -> ClaimParser: claim = Claim(\n  id=claim_id,\n  application_id=application_id,\n  raw_text=claim_dict['raw_text'],\n  claim_type=claim_dict['claim_type'],\n  sub_type=claim_dict['sub_type'],\n  start_char=claim_dict['start_char'],\n  end_char=claim_dict['end_char'],\n  source_question=claim_dict['source_question'],\n  confidence=claim_dict['confidence']\n)
+    ClaimParser -> DB: db.add(claim)
+    ClaimParser -> ClaimParser: claims.append(claim)
+    ClaimParser -> VectorDB: self.vector_db.add_claim_embedding(\n  claim_id=claim.id,\n  claim_text=claim.raw_text,\n  application_id=application_id,\n  claim_type=claim.claim_type.value\n)
+    activate VectorDB
+    VectorDB -> VectorDB: embedding_model.encode(\n  claim_text\n)\n→ embedding: np.ndarray
+    VectorDB -> VectorDB: index.add(embedding)\n→ idx: int
+    VectorDB -> VectorDB: metadata[idx] = {\n  "id": claim_id,\n  "type": "claim",\n  "text": claim_text,\n  "application_id": application_id,\n  "claim_type": claim_type\n}
+    VectorDB -> VectorDB: _save_index()\n(FAISS 인덱스 파일 저장)
+    deactivate VectorDB
+end
+
+ClaimParser -> DB: db.commit()
+ClaimParser -> BGTask: return claims: List[Claim]
+deactivate ClaimParser
+
+BGTask -> DB: application = db.query(Application)\n.filter(Application.id == application_id)\n.first()
+BGTask -> DB: application.status = ApplicationStatus.PARSED
+BGTask -> DB: db.commit()
+BGTask -> BGTask: logger.info(f"Claim 파싱 완료: application_id={application_id}, claim_count={len(claims)}")
+BGTask -> BGTask: db.close()
+deactivate BGTask
+deactivate ClaimParser
+
+@enduml
+

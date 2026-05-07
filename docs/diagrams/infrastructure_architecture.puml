@@ -1,0 +1,99 @@
+@startuml 인프라_아키텍처
+!theme plain
+skinparam roundcorner 10
+skinparam linetype ortho
+
+title 자소서 검증 시스템 - 인프라 아키텍처 (Deployment Diagram)
+
+node "AWS Cloud" {
+    node "VPC\n(vpc-077abc4814757d470)" {
+        node "Public Subnet" {
+            node "EC2 Instance\n(khuda-backend)" as EC2 #LightBlue {
+                artifact "Docker Container" as Docker {
+                    artifact "Backend API\n(FastAPI)" as Backend
+                    artifact "FAISS Vector DB\n(Volume)" as FAISS
+                }
+            }
+            note right of EC2
+                **인스턴스 정보:**
+                - AMI: Ubuntu 22.04 LTS
+                - Type: t3.micro (프리티어)
+                - Public IP: 3.34.30.153
+                - Security Group: ec2-sg-khuda-backend
+                - Port: 8000
+            end note
+        }
+        
+        node "Private Subnet" {
+            database "RDS PostgreSQL\n(khuda-db)" as RDS #LightGreen {
+            }
+            note right of RDS
+                **데이터베이스 정보:**
+                - Engine: PostgreSQL 15
+                - Instance: db.t3.micro (프리티어)
+                - Endpoint: khuda-db.cf8kcgeg8kpu.ap-northeast-2.rds.amazonaws.com
+                - Port: 5432
+                - Security Group: rds-sg-khuda-db
+            end note
+        }
+        
+        node "Security Groups" as SG #LightYellow {
+        }
+        note right of SG
+            **EC2 Security Group:**
+            - SSH (22): 본인 IP + GitHub Actions IP
+            - HTTPS (443): 0.0.0.0/0
+            - Custom TCP (8000): 0.0.0.0/0
+            
+            **RDS Security Group:**
+            - PostgreSQL (5432): EC2 Security Group
+        end note
+    }
+}
+
+cloud "GitHub" {
+    node "GitHub Actions\n(CI/CD)" as GH #LightCoral {
+    }
+    note right of GH
+        **워크플로우:**
+        - Trigger: push to main branch
+        - Actions: git pull, docker build, deploy
+        - Secrets: EC2_HOST, EC2_USERNAME, EC2_SSH_KEY
+    end note
+}
+
+cloud "Internet" {
+    node "Frontend\n(Vercel)" as Vercel #LightPink {
+    }
+    node "Users" as Users #LightGray {
+    }
+}
+
+' Connections
+Users --> Vercel : HTTPS
+Vercel --> Backend : HTTPS/HTTP\n(API 요청)
+GH --> EC2 : SSH (22)\n(자동 배포)
+Backend --> RDS : PostgreSQL (5432)\n(데이터베이스 연결)
+Backend --> FAISS : Vector Search
+
+' Security Group relationships
+SG ..> EC2 : 보안 그룹 적용
+SG ..> RDS : 보안 그룹 적용
+
+' Deployment flow
+GH ..> EC2 : 1. SSH 접속
+GH ..> EC2 : 2. git pull
+GH ..> EC2 : 3. docker compose up
+GH ..> EC2 : 4. alembic upgrade
+
+legend right
+    |<#LightBlue> Node | EC2 인스턴스 |
+    |<#LightGreen> Database | RDS PostgreSQL |
+    |<#LightYellow> Node | Security Group |
+    |<#LightCoral> Node | GitHub Actions |
+    |<#LightPink> Node | Vercel Frontend |
+    | Artifact | Docker Container |
+endlegend
+
+@enduml
+

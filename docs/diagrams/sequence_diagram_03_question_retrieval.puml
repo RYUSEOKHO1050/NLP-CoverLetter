@@ -1,0 +1,54 @@
+@startuml 03_질문_조회
+!theme plain
+skinparam sequenceArrowThickness 2
+skinparam roundcorner 20
+skinparam maxmessagesize 80
+
+title 자소서 검증 시스템 - 3. 질문 조회
+
+actor "지원자\n(User)" as User
+participant "Frontend\n(Next.js)" as FE
+participant "Backend API\n(FastAPI)" as BE
+participant "API Router\n(questions.py)" as Router
+database "PostgreSQL\n(DB)" as DB
+
+== 질문 조회 요청 ==
+
+User -> FE: 질문 조회 요청
+FE -> BE: **GET /applications/{application_id}/questions**
+activate BE
+BE -> Router: get_questions(\n  application_id: str,\n  db: Session\n)
+activate Router
+
+Router -> Router: get_application_or_404(\n  application_id, db\n)\n→ application: Application
+Router -> DB: claims = db.query(Claim)\n.filter(Claim.application_id == application_id)\n.all()\n→ claims: List[Claim]
+Router -> Router: claim_ids = [claim.id for claim in claims]
+Router -> DB: question_sets = db.query(QuestionSet)\n.filter(QuestionSet.claim_id.in_(claim_ids))\n.all()\n→ question_sets: List[QuestionSet]
+
+alt question_sets가 비어있는 경우
+    Router -> Router: error_response = ErrorResponse.create(\n  "QUESTIONS_NOT_FOUND",\n  "질문이 아직 생성되지 않았습니다."\n)
+    Router -> Router: raise HTTPException(\n  status_code=404,\n  detail=error_response.dict()\n)
+    Router -> FE: 404 QUESTIONS_NOT_FOUND
+else question_sets 존재
+    Router -> Router: claims_with_questions = []
+    
+    loop 각 question_set에 대해
+        Router -> DB: claim = db.query(Claim)\n.filter(Claim.id == qs.claim_id)\n.first()\n→ claim: Claim
+        alt claim이 없는 경우
+            Router -> Router: continue (다음 question_set으로)
+        else claim 존재
+            Router -> DB: questions = db.query(Question)\n.filter(Question.question_set_id == qs.id)\n.order_by(Question.stage)\n.all()\n→ questions: List[Question]
+            
+            Router -> Router: claims_with_questions.append(\n  ClaimWithQuestions(\n    claim_id=claim.id,\n    raw_text=claim.raw_text,\n    questions=[\n      QuestionResponse(\n        stage=q.stage,\n        question=q.question_text\n      ) for q in questions\n    ]\n  )\n)
+        end
+    end
+    
+    Router -> Router: return SuccessResponse(\n  data=QuestionSetResp(\n    claims=claims_with_questions\n  )\n)
+end
+deactivate Router
+BE -> FE: Response: {success: true, data: {claims: [...]}}
+deactivate BE
+FE -> User: 질문 목록 표시
+
+@enduml
+

@@ -1,0 +1,85 @@
+@startuml 전체_요청_흐름_인덱스
+!theme plain
+skinparam sequenceArrowThickness 2
+skinparam roundcorner 20
+
+title 자소서 검증 시스템 - 상세 요청 흐름 인덱스
+
+note top
+  상세 다이어그램은 다음 단계별 파일로 분리되어 있습니다:
+  
+  1. sequence_diagram_01_application_submit.puml
+     - 지원서 제출 및 Claim 파싱
+  
+  2. sequence_diagram_02_question_generation.puml
+     - 질문 생성
+  
+  3. sequence_diagram_03_question_retrieval.puml
+     - 질문 조회
+  
+  4. sequence_diagram_04_answer_submit.puml
+     - 답변 제출
+  
+  5. sequence_diagram_05_verification.puml
+     - 검증 실행
+  
+  6. sequence_diagram_06_result_retrieval.puml
+     - 검증 결과 조회
+  
+  각 파일을 개별적으로 열어서 확인하세요.
+  
+  전체 개요는 sequence_diagram_overview.puml을 참조하세요.
+end note
+
+actor "지원자\n(User)" as User
+participant "Frontend\n(Next.js)" as FE
+participant "Backend API\n(FastAPI)" as BE
+database "PostgreSQL\n(DB)" as DB
+participant "Vector DB\n(FAISS)" as VectorDB
+
+== 전체 흐름 개요 ==
+
+User -> FE: 1. 지원서 제출
+FE -> BE: POST /applications
+note right: 상세: sequence_diagram_01_application_submit.puml
+BE -> DB: Application 저장
+BE -> BE: 백그라운드 Claim 파싱
+BE -> VectorDB: Claim 임베딩 저장
+BE -> DB: status = PARSED
+
+User -> FE: 2. 질문 생성 요청
+FE -> BE: POST /applications/{id}/questions
+note right: 상세: sequence_diagram_02_question_generation.puml
+BE -> BE: LLM으로 질문 생성
+BE -> DB: Question 저장
+BE -> DB: status = WAITING_FOR_ANSWER
+
+User -> FE: 3. 질문 조회
+FE -> BE: GET /applications/{id}/questions
+note right: 상세: sequence_diagram_03_question_retrieval.puml
+BE -> DB: Question 조회
+BE -> FE: 질문 목록 반환
+
+loop 각 Claim의 Q1/Q2/Q3
+    User -> FE: 4. 답변 제출
+    FE -> BE: POST /answers
+    note right: 상세: sequence_diagram_04_answer_submit.puml
+    BE -> DB: Answer 저장
+    BE -> VectorDB: Answer 임베딩 저장
+end
+
+User -> FE: 5. 검증 실행
+FE -> BE: POST /applications/{id}/verify
+note right: 상세: sequence_diagram_05_verification.puml
+BE -> BE: Q1 → Q2 → Q3 검증
+BE -> VectorDB: 벡터 유사도 계산
+BE -> DB: VerificationResult 저장
+BE -> DB: status = VERIFIED
+
+User -> FE: 6. 결과 조회
+FE -> BE: GET /applications/{id}/result
+note right: 상세: sequence_diagram_06_result_retrieval.puml
+BE -> DB: VerificationResult 조회
+BE -> FE: 검증 결과 반환
+
+@enduml

@@ -1,0 +1,187 @@
+Q1:
+  MOTIVATION:
+    ACTION:
+      instruction: "동기가 실제 행동으로 이어진 과정의 시간 흐름 확인"
+      template: "그 관심이 실제 행동으로 이어지기까지 어떤 과정을 거쳤나요?"
+    RESULT:
+      instruction: "동기에서 결과까지의 연결 과정 확인"
+      template: "그 동기에서 출발해 말씀하신 결과가 나오기까지 과정을 순서대로 설명해주세요."
+    MIXED:
+      instruction: "동기-행동-결과의 전체 흐름 재구성"
+      template: "그 동기를 갖게 된 계기부터 실제 결과가 나오기까지 시간 순서대로 설명해주세요."
+    ROLE:
+      condition: "시간 흐름 키워드(이후, 다음 등) ≥ 2 OR 배경/과정 언급 존재"
+      instruction: "동기에서 역할 수행까지의 시간적 과정 재구성"
+      template: "그 동기로 그 역할을 맡게 된 배경부터 실제 수행하기까지 과정을 순서대로 설명해주세요."
+  CAPABILITY:
+    ACTION:
+      instruction: "역량을 증명한 행동의 과정 확인"
+      template: "그 역량을 실제로 활용한 과정을 순서대로 설명해주세요. 중간에 판단을 수정한 부분이 있다면 이유도 포함해주세요."
+    RESULT:
+      instruction: "역량 발휘에서 결과까지의 과정 확인"
+      template: "그 역량을 발휘해 결과가 나오기까지 과정을 순서대로 설명해주세요."
+    MIXED:
+      instruction: "역량-행동-결과의 전체 흐름"
+      template: "그 역량을 어떤 과정으로 활용해 말씀하신 결과를 얻었나요?"
+    ROLE:
+      condition: "행위 동사 ≥ 1 AND 시간 흐름 키워드 ≥ 1"
+      instruction: "역량을 활용해 역할을 수행한 과정 재구성"
+      template: "그 역량을 해당 역할에서 어떤 순서로 활용했나요? 중간에 방향을 바꾼 부분이 있다면 이유도 포함해주세요."
+  PERSISTENCE:
+    ACTION:
+      instruction: "어려움 극복 과정의 시간 흐름"
+      template: "그 어려움을 극복하기 위해 어떤 순서로 시도했고, 과정에서 예상 밖의 문제는 없었나요?"
+    RESULT:
+      instruction: "어려움에서 극복까지의 과정"
+      template: "그 어려움을 인식한 순간부터 극복하기까지 과정을 순서대로 설명해주세요."
+    MIXED:
+      instruction: "어려움-극복 행동-결과의 전체 흐름"
+      template: "어려움을 겪은 순간부터 극복해 결과를 얻기까지 시간 순서대로 설명해주세요."
+    PROBLEM:
+      condition: "극복 키워드(극복, 해결, 시도) 존재 OR 시간 흐름 키워드 ≥ 2"
+      instruction: "어려움 인식에서 극복 시도까지의 과정 재구성"
+      template: "그 어려움을 처음 인식한 순간부터 극복하려 시도하기까지 어떤 과정을 거쳤나요?"
+    ROLE:
+      condition: "어려움 키워드 + 극복 키워드 모두 존재 AND 시간 흐름 ≥ 1"
+      instruction: "역할 수행 중 어려움을 겪고 극복한 과정 재구성"
+      template: "그 역할에서 어려움을 겪은 순간부터 극복하기까지 과정을 순서대로 설명해주세요."
+    METRIC:
+      condition: "시간 비교 표현(전, 후, 개선) 존재 AND 행동 언급"
+      instruction: "어려움 극복 과정에서 지표 변화까지의 시간 흐름"
+      template: "그 어려움을 겪을 때의 지표부터 극복 후 개선된 지표까지, 중간에 어떤 시도를 했나요?"
+  PROJECT_EXPERIENCE:
+    ACTION:
+      instruction: "프로젝트 수행 과정의 시간 흐름"
+      template: "프로젝트를 시작해서 완료하기까지 과정을 순서대로 설명해주세요. 중간에 방향을 바꾼 부분이 있다면 이유도 포함해주세요."
+    RESULT:
+      instruction: "프로젝트 시작에서 결과까지의 과정"
+      template: "프로젝트 목표를 설정한 시점부터 말씀하신 결과가 나오기까지 과정을 순서대로 설명해주세요."
+    MIXED:
+      instruction: "프로젝트 전체 과정의 시간 흐름"
+      template: "프로젝트 시작부터 완료까지 주요 단계를 순서대로 설명해주세요. 예상과 달랐던 부분이 있다면 포함해주세요."
+    PROBLEM:
+      condition: "문제 인식 + 해결 행동 모두 존재 OR 시간 흐름 키워드 ≥ 2"
+      instruction: "프로젝트 문제 인식에서 해결 시도까지의 과정"
+      template: "프로젝트에서 그 문제를 인식한 시점부터 해결하려 시도하기까지 어떤 과정을 거쳤나요?"
+    ROLE:
+      condition: "행위 동사 ≥ 2 OR 시간 흐름 키워드 ≥ 2"
+      instruction: "프로젝트 역할 수행 과정의 시간 흐름"
+      template: "그 역할을 맡게 된 배경부터 실제 수행하기까지 과정을 순서대로 설명해주세요."
+    METRIC:
+      condition: "시간 비교 표현(전, 후, 개선) 존재 AND 행동 언급 ≥ 1"
+      instruction: "프로젝트에서 지표 변화를 만든 과정"
+      template: "그 지표를 개선하기 위해 어떤 순서로 시도했고, 최종적으로 어떻게 달성했나요?"
+
+Q2:
+  MOTIVATION:
+    ACTION:
+      instruction: "동기 실현 과정에서의 본인 기여 구분"
+      template: "그 행동을 실행하는 과정에서 본인이 직접 수행한 부분과 다른 사람/도구를 활용한 부분을 구분해주세요."
+    ROLE:
+      instruction: "동기와 연결된 역할의 경계"
+      template: "그 역할에서 본인이 직접 담당한 부분과 다른 사람과 협업한 부분을 구분해주세요."
+    MIXED:
+      instruction: "동기 실현 과정의 역할 경계"
+      template: "전체 과정에서 본인이 직접 수행한 부분과 타인/도구를 활용한 부분을 구분해주세요."
+    RESULT:
+      condition: "행위 동사 ≥ 1 OR 소유 표현(제가, 직접) 존재"
+      instruction: "동기에서 결과까지 과정의 본인 기여 구분"
+      template: "그 결과를 만드는 과정에서 본인이 직접 수행한 부분과 타인/도구를 활용한 부분을 구분해주세요."
+  CAPABILITY:
+    ACTION:
+      instruction: "역량 활용 과정에서의 본인 기여"
+      template: "그 역량을 활용한 작업 중 본인이 직접 수행한 부분과 기존 도구/라이브러리를 활용한 부분을 구분해주세요."
+    ROLE:
+      instruction: "역량 발휘 역할의 경계"
+      template: "그 역할에서 본인의 역량이 직접 기여한 부분과 다른 요인(팀원, 도구 등)의 영향을 구분해주세요."
+    MIXED:
+      instruction: "역량 활용 전체 과정의 역할 경계"
+      template: "본인이 직접 수행한 부분과 타인/도구를 활용한 부분을 구분해주세요. 특히 본인의 역량이 가장 크게 기여한 부분은 무엇인가요?"
+    RESULT:
+      condition: "행위 동사 ≥ 1"
+      instruction: "역량 활용 과정의 본인 기여 구분"
+      template: "그 역량을 활용해 결과를 만드는 과정에서 본인이 직접 한 부분과 도구/라이브러리를 활용한 부분을 구분해주세요."
+  PERSISTENCE:
+    ACTION:
+      instruction: "극복 과정에서의 본인 기여"
+      template: "그 어려움을 극복하는 과정에서 본인이 직접 한 것과 외부 도움(멘토, 자료, 도구 등)을 받은 부분을 구분해주세요."
+    ROLE:
+      instruction: "어려움 속 역할의 경계"
+      template: "그 어려운 상황에서 본인이 담당한 역할과 다른 사람의 역할을 구분해주세요."
+    MIXED:
+      instruction: "극복 과정 전체의 역할 경계"
+      template: "어려움을 극복하는 과정에서 본인이 직접 한 부분과 도움을 받은 부분을 구분해주세요."
+    RESULT:
+      condition: "행위 동사 ≥ 1 AND 극복 키워드 존재"
+      instruction: "어려움 극복 과정의 본인 기여 구분"
+      template: "그 어려움을 극복하는 과정에서 본인이 직접 한 부분과 외부 도움(멘토, 자료, 도구)을 받은 부분을 구분해주세요."
+  PROJECT_EXPERIENCE:
+    ACTION:
+      instruction: "프로젝트 수행 과정의 본인 기여"
+      template: "프로젝트에서 본인이 직접 수행한 부분과 팀원/도구를 활용한 부분을 구분해주세요."
+    ROLE:
+      instruction: "프로젝트 역할의 경계"
+      template: "프로젝트에서 본인이 담당한 역할과 다른 팀원의 역할을 구분해주세요. 본인이 직접 기여한 부분은 구체적으로 무엇인가요?"
+    MIXED:
+      instruction: "프로젝트 전체 과정의 역할 경계"
+      template: "프로젝트 전체에서 본인이 직접 수행한 작업과 협업/도구 활용한 부분을 구분해주세요."
+    RESULT:
+      condition: "행위 동사 ≥ 1 OR 역할 표현 존재"
+      instruction: "프로젝트 결과 도출 과정의 본인 기여 구분"
+      template: "프로젝트에서 그 결과를 만드는 과정에 본인이 직접 기여한 부분과 팀원/도구를 활용한 부분을 구분해주세요."
+
+Q3:
+  MOTIVATION:
+    RESULT:
+      instruction: "동기 실현 결과의 증거"
+      template: "그 동기가 실제 결과로 이어졌다는 것을 어떤 방식으로 확인하거나 증명할 수 있나요?"
+    MIXED:
+      instruction: "동기-행동-결과의 증거"
+      template: "말씀하신 결과가 기록된 문서나 산출물이 있나요? 있다면 어떤 형태인가요?"
+    ACTION:
+      condition: "결과 표현(결과, 성과, 산출물) 존재 OR 정량 지표 존재"
+      instruction: "동기 실현 행동의 결과 증거"
+      template: "그 행동의 결과나 산출물을 어떤 방식으로 확인하거나 측정했나요?"
+    METRIC:
+      condition: "측정 표현(측정, 평가, 확인) 존재 OR 비교 표현 존재"
+      instruction: "동기 관련 지표의 측정 방식"
+      template: "말씀하신 지표를 어떤 방식으로 측정하거나 평가했나요?"
+  CAPABILITY:
+    RESULT:
+      instruction: "역량 발휘 결과의 증거"
+      template: "그 역량을 발휘한 결과를 어떤 방식으로 측정하거나 확인했나요?"
+    MIXED:
+      instruction: "역량 활용 전체 결과의 증거"
+      template: "그 결과가 기록된 문서/파일/시스템이 있나요? 있다면 대략 어떤 형태인지 말씀해주세요."
+    ACTION:
+      condition: "결과/산출물 표현 존재 OR 정량 지표 존재"
+      instruction: "역량 활용 행동의 결과 증거"
+      template: "그 역량을 활용한 결과나 산출물을 어떤 방식으로 확인할 수 있나요?"
+  PERSISTENCE:
+    RESULT:
+      instruction: "극복 결과의 증거"
+      template: "그 어려움을 극복했다는 것을 어떤 방식으로 확인하거나 측정했나요?"
+    METRIC:
+      instruction: "극복 성과 지표의 증거"
+      template: "말씀하신 수치나 지표를 어떤 방식으로 측정했나요? 극복 전과 후를 동일한 조건에서 비교했나요?"
+    MIXED:
+      instruction: "극복 전체 과정의 증거"
+      template: "극복 과정의 결과나 변화가 기록된 것이 있나요? 어떤 형태로 확인 가능한가요?"
+    ACTION:
+      condition: "결과 표현 존재 OR 극복 성공 표현(해결, 극복, 개선) 존재"
+      instruction: "극복 행동의 결과 증거"
+      template: "그 어려움을 극복한 결과를 어떤 방식으로 확인하거나 측정했나요?"
+  PROJECT_EXPERIENCE:
+    RESULT:
+      instruction: "프로젝트 결과의 증거"
+      template: "프로젝트 결과를 어떤 방식으로 측정하거나 확인했나요?"
+    METRIC:
+      instruction: "프로젝트 성과 지표의 증거"
+      template: "말씀하신 수치나 성과를 어떤 방식으로 측정했나요? 측정 과정에서 수정한 부분이 있었나요?"
+    MIXED:
+      instruction: "프로젝트 전체 결과의 증거"
+      template: "프로젝트 결과나 산출물이 기록된 문서/파일이 있나요? 있다면 대략 어떤 형태인가요?"
+    ACTION:
+      condition: "산출물 언급 OR 결과 표현 존재"
+      instruction: "프로젝트 수행 결과의 증거"
+      template: "프로젝트 수행 결과나 산출물을 어떤 방식으로 확인할 수 있나요? 기록된 문서나 파일이 있다면 어떤 형태인가요?"

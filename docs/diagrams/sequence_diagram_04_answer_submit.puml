@@ -1,0 +1,58 @@
+@startuml 04_답변_제출
+!theme plain
+skinparam sequenceArrowThickness 2
+skinparam roundcorner 20
+skinparam maxmessagesize 80
+
+title 자소서 검증 시스템 - 4. 답변 제출
+
+actor "지원자\n(User)" as User
+participant "Frontend\n(Next.js)" as FE
+participant "Backend API\n(FastAPI)" as BE
+participant "API Router\n(answers.py)" as Router
+participant "VectorDBService\n(vector_db.py)" as VectorDB
+database "PostgreSQL\n(DB)" as DB
+
+== 답변 제출 (반복) ==
+
+loop 각 Claim의 Q1/Q2/Q3에 대해
+    User -> FE: 답변 입력\n(answer_text: str, time_spent_sec: int)
+    FE -> BE: **POST /answers**\nRequest: AnswerCreate\n{\n  application_id: str,\n  claim_id: str,\n  stage: QuestionStage,\n  answer_text: str,\n  time_spent_sec: int\n}
+    activate BE
+    BE -> Router: submit_answer(\n  request: AnswerCreate,\n  db: Session\n)
+    activate Router
+    
+    Router -> Router: get_application_or_404(\n  request.application_id, db\n)\n→ application: Application
+    Router -> Router: get_claim_or_404(\n  request.claim_id, db\n)\n→ claim: Claim
+    
+    Router -> DB: existing_answer = db.query(Answer)\n.filter(\n  Answer.application_id == request.application_id,\n  Answer.claim_id == request.claim_id,\n  Answer.stage == request.stage\n)\n.first()\n→ existing_answer: Optional[Answer]
+    
+    alt existing_answer가 존재하는 경우
+        Router -> Router: error_response = ErrorResponse.create(\n  "ANSWER_ALREADY_EXISTS",\n  "해당 단계의 답변은 이미 제출되었습니다."\n)
+        Router -> Router: raise HTTPException(\n  status_code=400,\n  detail=error_response.dict()\n)
+        Router -> FE: 400 ANSWER_ALREADY_EXISTS
+    else 정상
+        Router -> Router: answer_id = generate_uuid()\n→ answer_id: str
+        Router -> Router: answer = Answer(\n  id=answer_id,\n  application_id=request.application_id,\n  claim_id=request.claim_id,\n  stage=request.stage,\n  answer_text=request.answer_text,\n  time_spent_sec=request.time_spent_sec\n)
+        Router -> DB: db.add(answer)
+        Router -> DB: db.commit()
+        
+        Router -> VectorDB: vector_db = get_vector_db()\n→ vector_db: VectorDBService
+        Router -> VectorDB: vector_db.add_answer_embedding(\n  answer_id=answer_id,\n  answer_text=request.answer_text,\n  question_id=None,\n  claim_id=request.claim_id,\n  stage=request.stage.value\n)
+        activate VectorDB
+        VectorDB -> VectorDB: embedding_model.encode(\n  answer_text\n)\n→ embedding: np.ndarray
+        VectorDB -> VectorDB: index.add(embedding)\n→ idx: int
+        VectorDB -> VectorDB: metadata[idx] = {\n  "id": answer_id,\n  "type": "answer",\n  "text": answer_text,\n  "question_id": question_id,\n  "claim_id": claim_id,\n  "stage": stage\n}
+        VectorDB -> VectorDB: _save_index()\n(FAISS 인덱스 파일 저장)
+        deactivate VectorDB
+        
+        Router -> Router: return SuccessResponse(\n  data=AnswerSubmitResponse(saved=True)\n)
+    end
+    deactivate Router
+    BE -> FE: Response: {success: true, data: {saved: true}}
+    deactivate BE
+    FE -> User: 답변 저장 완료
+end
+
+@enduml
+

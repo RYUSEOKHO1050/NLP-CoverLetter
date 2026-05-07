@@ -1,0 +1,206 @@
+@startuml 05_검증_실행
+!theme plain
+skinparam sequenceArrowThickness 2
+skinparam roundcorner 20
+skinparam maxmessagesize 80
+
+title 자소서 검증 시스템 - 5. 검증 실행
+
+actor "지원자\n(User)" as User
+participant "Frontend\n(Next.js)" as FE
+participant "Backend API\n(FastAPI)" as BE
+participant "API Router\n(verification.py)" as Router
+participant "VerificationService\n(verification.py)" as Verify
+participant "VectorDBService\n(vector_db.py)" as VectorDB
+database "PostgreSQL\n(DB)" as DB
+
+== 검증 실행 요청 ==
+
+User -> FE: 검증 실행 요청
+FE -> BE: **POST /applications/{application_id}/verify**
+activate BE
+BE -> Router: verify_application(\n  application_id: str,\n  params: Optional[VerificationParams] = None,\n  db: Session\n)
+activate Router
+
+Router -> Router: get_application_or_404(\n  application_id, db\n)\n→ application: Application
+Router -> DB: all_claim_ids = [claim.id for claim in\n  db.query(Claim)\n  .filter(Claim.application_id == application_id)\n  .all()]\n→ all_claim_ids: List[str]
+
+alt all_claim_ids가 비어있는 경우
+    Router -> Router: error_response = ErrorResponse.create(\n  "CLAIM_NOT_READY",\n  "Claim이 파싱되지 않았습니다."\n)
+    Router -> Router: raise HTTPException(\n  status_code=400,\n  detail=error_response.dict()\n)
+    Router -> FE: 400 CLAIM_NOT_READY
+else Claim 존재
+    Router -> DB: question_sets = db.query(QuestionSet)\n.filter(QuestionSet.claim_id.in_(all_claim_ids))\n.all()\n→ question_sets: List[QuestionSet]
+    
+    alt question_sets가 비어있는 경우
+        Router -> Router: error_response = ErrorResponse.create(\n  "CLAIM_NOT_READY",\n  "질문이 생성된 Claim이 없습니다."\n)
+        Router -> Router: raise HTTPException(\n  status_code=400,\n  detail=error_response.dict()\n)
+        Router -> FE: 400 CLAIM_NOT_READY
+    else question_sets 존재
+        Router -> Router: claim_ids_with_questions = [\n  qs.claim_id for qs in question_sets\n]\n→ claim_ids_with_questions: List[str]
+        Router -> DB: claims = db.query(Claim)\n.filter(Claim.id.in_(claim_ids_with_questions))\n.all()\n→ claims: List[Claim]
+        
+        alt claims가 비어있는 경우
+            Router -> Router: error_response = ErrorResponse.create(\n  "CLAIM_NOT_READY",\n  "질문이 생성된 Claim을 찾을 수 없습니다."\n)
+            Router -> Router: raise HTTPException(\n  status_code=400,\n  detail=error_response.dict()\n)
+            Router -> FE: 400 CLAIM_NOT_READY
+        else claims 존재
+            loop 각 claim에 대해 (질문이 생성된 Claim만)
+                Router -> Router: claim_question_set = next(\n  (qs for qs in question_sets\n   if qs.claim_id == claim.id),\n  None\n)\n→ claim_question_set: Optional[QuestionSet]
+                
+                alt claim_question_set이 없는 경우
+                    Router -> Router: continue (다음 claim으로)
+                else claim_question_set 존재
+                    Router -> DB: generated_questions = db.query(Question)\n.filter(Question.question_set_id == claim_question_set.id)\n.all()\n→ generated_questions: List[Question]
+                    Router -> Router: generated_stages = {\n  q.stage.value for q in generated_questions\n}\n→ generated_stages: Set[str]
+                    
+                    loop generated_stages 리스트 순회 (질문이 생성된 단계만)
+                        Router -> DB: answer = db.query(Answer)\n.filter(\n  Answer.application_id == application_id,\n  Answer.claim_id == claim.id,\n  Answer.stage == stage\n)\n.first()\n→ answer: Optional[Answer]
+                        
+                        alt answer가 없는 경우
+                            Router -> Router: error_response = ErrorResponse.create(\n  "ANSWERS_INCOMPLETE",\n  f"Claim {claim.id[:8]}...의 {stage} 답변이 제출되지 않았습니다."\n)
+                            Router -> Router: raise HTTPException(\n  status_code=400,\n  detail=error_response.dict()\n)
+                            Router -> FE: 400 ANSWERS_INCOMPLETE
+                        end
+                    end
+                end
+            end
+    
+            
+            Router -> Verify: verification_service = VerificationService(\n  db, params=params\n)\n→ verification_service: VerificationService
+            activate Verify
+            Router -> Verify: await verification_service.verify_application(\n  application_id: str,\n  claims: List[Claim],\n  question_sets: List[QuestionSet],\n  params: Optional[VerificationParams]\n)
+    
+    loop 각 claim에 대해
+        Verify -> Verify: question_set = next(\n  (qs for qs in question_sets\n   if qs.claim_id == claim.id),\n  None\n)\n→ question_set: Optional[QuestionSet]
+        
+        alt question_set이 없는 경우
+            Verify -> Verify: continue (다음 claim으로)
+        else question_set 존재
+            Verify -> Verify: result = await self.verify_claim(\n  claim: Claim,\n  question_set: QuestionSet\n)
+            activate Verify
+            
+            Verify -> DB: questions = self.db.query(Question)\n.filter(Question.question_set_id == question_set.id)\n.order_by(Question.stage)\n.all()\n→ questions: List[Question]
+            
+            Verify -> Verify: generated_stages = {\n  q.stage.value for q in questions\n}\n→ generated_stages: Set[str]
+            
+            Verify -> Verify: answers_dict = {}\nquestion_dict = {}
+            loop 각 question에 대해
+                Verify -> DB: answer = self.db.query(Answer)\n.filter(\n  Answer.application_id == claim.application_id,\n  Answer.claim_id == claim.id,\n  Answer.stage == question.stage\n)\n.first()\n→ answer: Optional[Answer]
+                
+                alt answer 존재
+                    Verify -> Verify: answers_dict[question.stage.value] = answer.answer_text\nquestion_dict[question.stage.value] = question.question_text
+                end
+            end
+            
+            == Q1 검증 실행 (질문이 생성된 경우에만) ==
+            Verify -> Verify: q1_result = None
+            alt "Q1" in generated_stages
+                Verify -> Verify: q1_result = self.verify_q1(\n  claim: Claim,\n  answer: str = answers_dict.get("Q1", ""),\n  question: str = question_dict.get("Q1", "")\n)
+            activate Verify
+            
+            Verify -> Verify: if not self._validate_answer_length(answer):\n  return {passed: False, reason_code: Q1_STRUCTURE_INSUFFICIENT}
+            
+            Verify -> Verify: original_text = self._get_original_text(\n  claim.application_id,\n  claim.source_question\n)\n→ original_text: str
+            Verify -> Verify: if not original_text:\n  original_text = claim.raw_text
+            
+            Verify -> VectorDB: original_answer_sim = self.vector_db\n.compute_text_similarity(original_text, answer)\n→ original_answer_sim: float
+            activate VectorDB
+            VectorDB -> VectorDB: embedding1 = embedding_model.encode(text1)\nembedding2 = embedding_model.encode(text2)\nsimilarity = dot(embedding1, embedding2) / (\n  norm(embedding1) * norm(embedding2)\n)\nreturn (similarity + 1) / 2
+            deactivate VectorDB
+            
+            Verify -> VectorDB: claim_answer_sim = self.vector_db\n.compute_text_similarity(claim.raw_text, answer)\n→ claim_answer_sim: float
+            Verify -> VectorDB: question_answer_sim = self.vector_db\n.compute_text_similarity(question, answer) if question else 1.0\n→ question_answer_sim: float
+            
+            alt original_answer_sim > 0.9 or claim_answer_sim > 0.85
+                Verify -> Verify: return {passed: False, reason_code: Q1_STRUCTURE_INSUFFICIENT}\n(너무 유사 → 단순 반복)
+            else original_answer_sim < 0.3 or claim_answer_sim < 0.4
+                Verify -> Verify: return {passed: False, reason_code: Q1_STRUCTURE_INSUFFICIENT}\n(너무 다름 → 모순)
+            else question and question_answer_sim < 0.4
+                Verify -> Verify: return {passed: False, reason_code: Q1_QUESTION_MISMATCH}
+            else length_ratio = len(answer) / len(claim.raw_text) < 1.2
+                Verify -> Verify: return {passed: False, reason_code: Q1_STRUCTURE_INSUFFICIENT}\n(정보 추가량 부족)
+            else 모두 통과
+                Verify -> Verify: return {passed: True, reason_code: PASS}
+            end
+            deactivate Verify
+            
+            == Q2 검증 실행 (질문이 생성된 경우에만) ==
+            Verify -> Verify: q2_result = None
+            alt "Q2" in generated_stages
+                Verify -> Verify: q2_result = self.verify_q2(\n  claim: Claim,\n  answer: str = answers_dict.get("Q2", ""),\n  q1_answer: str = answers_dict.get("Q1", "")\n)
+            activate Verify
+            
+            Verify -> Verify: if not self._validate_answer_length(answer):\n  return {passed: False, reason_code: Q2_ROLE_UNCLEAR}
+            
+            Verify -> VectorDB: q1_q2_sim = self.vector_db\n.compute_text_similarity(q1_answer, answer)\n→ q1_q2_sim: float
+            Verify -> VectorDB: claim_answer_sim = self.vector_db\n.compute_text_similarity(claim.raw_text, answer)\n→ claim_answer_sim: float
+            
+            alt q1_q2_sim < 0.4 or q1_q2_sim > 0.9
+                Verify -> Verify: return {passed: False, reason_code: Q2_ROLE_UNCLEAR}
+            else claim_answer_sim < 0.4
+                Verify -> Verify: return {passed: False, reason_code: Q2_ROLE_UNCLEAR}
+            else len(answer) < len(q1_answer) * 0.8
+                Verify -> Verify: return {passed: False, reason_code: Q2_SCOPE_MISSING}
+            else 모두 통과
+                Verify -> Verify: return {passed: True, reason_code: PASS}
+            end
+            deactivate Verify
+            
+            == Q3 검증 실행 (질문이 생성된 경우에만) ==
+            Verify -> Verify: q3_result = None
+            alt "Q3" in generated_stages
+                Verify -> Verify: q3_result = self.verify_q3(\n  claim: Claim,\n  answer: str = answers_dict.get("Q3", ""),\n  q1_answer: str = answers_dict.get("Q1", ""),\n  q2_answer: str = answers_dict.get("Q2", "")\n)
+            activate Verify
+            
+            Verify -> Verify: if not self._validate_answer_length(answer):\n  return {passed: False, reason_code: Q3_NO_VERIFIABLE_TARGET}
+            
+            Verify -> VectorDB: q2_q3_sim = self.vector_db\n.compute_text_similarity(q2_answer, answer)\n→ q2_q3_sim: float
+            Verify -> VectorDB: claim_answer_sim = self.vector_db\n.compute_text_similarity(claim.raw_text, answer)\n→ claim_answer_sim: float
+            
+            alt q2_q3_sim < 0.4
+                Verify -> Verify: return {passed: False, reason_code: Q3_NO_VERIFIABLE_TARGET}
+            else claim_answer_sim < 0.4
+                Verify -> Verify: return {passed: False, reason_code: Q3_NO_VERIFIABLE_TARGET}
+            else 모두 통과
+                Verify -> Verify: return {passed: True, reason_code: PASS}
+            end
+            deactivate Verify
+            
+            == 모든 단계의 결과 반환 (질문이 없는 단계는 None) ==
+            Verify -> Verify: return self._create_result_dict(\n  q1_passed=q1_result["passed"] if q1_result else None,\n  q1_reason_code=q1_result["reason_code"] if q1_result else None,\n  q2_passed=q2_result["passed"] if q2_result else None,\n  q2_reason_code=q2_result["reason_code"] if q2_result else None,\n  q3_passed=q3_result["passed"] if q3_result else None,\n  q3_reason_code=q3_result["reason_code"] if q3_result else None\n)\n→ result: dict
+            deactivate Verify
+            
+            == 검증 결과 저장 (모든 단계 저장) ==
+            Verify -> Verify: stages_results = [\n  ("Q1", result.get("q1_passed"), result.get("q1_reason_code")),\n  ("Q2", result.get("q2_passed"), result.get("q2_reason_code")),\n  ("Q3", result.get("q3_passed"), result.get("q3_reason_code"))\n]
+            
+            loop stages_results 리스트 순회 (모든 단계 저장)
+                Verify -> Verify: stage, passed, reason_code = stages_results[i]
+                alt passed is None
+                    Verify -> Verify: continue (다음 단계로)
+                else passed 존재
+                    Verify -> Verify: verification_result_id = generate_uuid()\n→ verification_result_id: str
+                    Verify -> Verify: verification_result = VerificationResult(\n  id=verification_result_id,\n  application_id=application_id,\n  claim_id=claim.id,\n  stage=stage,\n  verdict="PASS" if passed else "FAIL",\n  reason_code=reason_code\n)
+                    Verify -> DB: self.db.add(verification_result)
+                end
+            end
+        end
+    end
+    
+    Verify -> DB: application = self.db.query(Application)\n.filter(Application.id == application_id)\n.first()\n→ application: Application
+    Verify -> DB: if application:\n  application.status = ApplicationStatus.VERIFIED
+    Verify -> DB: self.db.commit()
+    Verify -> Router: return
+    deactivate Verify
+    
+            Router -> Router: return SuccessResponse(\n  data=VerificationVerifyResponse(\n    application_id=application_id,\n    status="VERIFIED"\n  )\n)
+        end
+    end
+end
+deactivate Router
+BE -> FE: Response: {success: true, data: {status: "VERIFIED"}}
+deactivate BE
+FE -> User: 검증 완료
+
+@enduml
+
